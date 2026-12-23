@@ -122,6 +122,7 @@ function friendlyError(code: string): string {
     case 'auth/too-many-requests':      return 'Too many attempts. Please wait and try again.';
     case 'auth/invalid-credential':     return 'Incorrect email or password.';
     case 'auth/invalid-api-key':        return '⚠️ Firebase API key is invalid. Please check your .env.local file.';
+    case 'auth/unauthorized-domain':  return `Domain "${window.location.hostname}" is not authorized in Firebase Auth. Add it under Firebase Console → Authentication → Settings → Authorized domains.`;
     case 'auth/operation-not-allowed':  return '⚠️ This sign-in method is not enabled. Go to Firebase Console → Authentication → Sign-in method and enable Email/Password and Google.';
     default: return `Authentication failed (${code}). Please try again.`;
   }
