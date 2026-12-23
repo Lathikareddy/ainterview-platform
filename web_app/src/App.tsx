@@ -80,12 +80,26 @@ export function App() {
     window.location.protocol === 'file:' ||
     (window as any).Capacitor;
 
-  const Router = isCapacitor ? HashRouter : BrowserRouter;
-
   return (
     <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
       <AuthProvider>
-        <Router>
+        {isCapacitor ? (
+          <HashRouter>
+            <AppRoutes />
+          </HashRouter>
+        ) : (
+          <BrowserRouter basename={import.meta.env.BASE_URL}>
+            <AppRoutes />
+          </BrowserRouter>
+        )}
+      </AuthProvider>
+    </GoogleOAuthProvider>
+  );
+}
+
+function AppRoutes() {
+  return (
+    <>
           <Routes>
             {/* Directory */}
             <Route path="/screens" element={<ScreenIndex />} />
@@ -172,8 +186,6 @@ export function App() {
               Screen Index
             </Link>
           </div>
-        </Router>
-      </AuthProvider>
-    </GoogleOAuthProvider>
+    </>
   );
 }
