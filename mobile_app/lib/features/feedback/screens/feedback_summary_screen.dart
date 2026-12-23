@@ -19,6 +19,8 @@ class _FeedbackSummaryScreenState extends State<FeedbackSummaryScreen> {
   int _confidence = 80;
   int _clarity = 82;
   int _relevance = 75;
+  int _integrityScore = 100;
+  List<String> _proctorWarnings = [];
   List<dynamic> _qaDetails = [];
   int? _expandedIndex;
 
@@ -34,6 +36,8 @@ class _FeedbackSummaryScreenState extends State<FeedbackSummaryScreen> {
     final confVal = prefs.getInt('last_confidence_score') ?? (scoreVal * 1.05).round().clamp(50, 98);
     final clarityVal = prefs.getInt('last_clarity_score') ?? (scoreVal * 0.96).round().clamp(50, 98);
     final relevanceVal = prefs.getInt('last_relevance_score') ?? (scoreVal * 1.02).round().clamp(50, 98);
+    final integrityVal = prefs.getInt('last_integrity_score') ?? 100;
+    final proctorList = prefs.getStringList('last_proctor_warnings') ?? [];
     final detailsStr = prefs.getString('last_interview_details');
 
     if (mounted) {
@@ -42,6 +46,8 @@ class _FeedbackSummaryScreenState extends State<FeedbackSummaryScreen> {
         _confidence = confVal;
         _clarity = clarityVal;
         _relevance = relevanceVal;
+        _integrityScore = integrityVal;
+        _proctorWarnings = proctorList;
         if (detailsStr != null) {
           try {
             _qaDetails = jsonDecode(detailsStr);
@@ -168,6 +174,55 @@ class _FeedbackSummaryScreenState extends State<FeedbackSummaryScreen> {
                 Text(performanceLabel, style: AppTextStyles.h4),
                 const SizedBox(height: 4),
                 Text('You performed better than $percentile% of candidates in this category.', style: AppTextStyles.bodySm.copyWith(color: AppColors.textSecondary), textAlign: TextAlign.center),
+              ]),
+            ),
+            const SizedBox(height: 16),
+
+            // Security & Proctoring Integrity Card
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: _integrityScore >= 85 ? AppColors.success.withOpacity(0.35) : AppColors.error.withOpacity(0.45),
+                ),
+              ),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Icon(
+                    _integrityScore >= 85 ? Icons.verified_user_outlined : Icons.gpp_maybe_rounded,
+                    color: _integrityScore >= 85 ? AppColors.success : AppColors.error,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text('Session Integrity', style: AppTextStyles.label)),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: (_integrityScore >= 85 ? AppColors.success : AppColors.error).withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      '$_integrityScore%',
+                      style: AppTextStyles.bodySm.copyWith(
+                        color: _integrityScore >= 85 ? AppColors.success : AppColors.error,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ]),
+                const SizedBox(height: 8),
+                if (_proctorWarnings.isEmpty)
+                  Text(
+                    'Clean session — no app switching or split-screen violations detected.',
+                    style: AppTextStyles.bodySm.copyWith(color: AppColors.success),
+                  )
+                else
+                  ..._proctorWarnings.take(4).map((w) => Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text('• $w', style: AppTextStyles.bodySm.copyWith(color: AppColors.error)),
+                  )),
               ]),
             ),
             const SizedBox(height: 16),

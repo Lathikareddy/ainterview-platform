@@ -24,7 +24,9 @@ import {
   ThumbsUp,
   ArrowRight,
   Zap,
-  BarChart2 } from
+  BarChart2,
+  ShieldCheck,
+  ShieldAlert } from
 'lucide-react';
 // 30. Summary
 export const FeedbackSummary = () => {
@@ -33,6 +35,7 @@ export const FeedbackSummary = () => {
   const [percentileLabel, setPercentileLabel] = useState('Top 25%');
   const [trendDiff, setTrendDiff] = useState(0);
   const [improvementTip, setImprovementTip] = useState('Your latest results are ready.');
+  const [proctoring, setProctoring] = useState<any>(null);
 
   useEffect(() => {
     const unsub = store.subscribe((s: any) => {
@@ -55,6 +58,7 @@ export const FeedbackSummary = () => {
       setPercentileLabel(percentile);
       setTrendDiff(diff);
       setImprovementTip(session.improvementTip || s?.scoreboardTip || 'Review your latest answer and focus on the recommended skill area.');
+      setProctoring(s?.lastSessionProctoring || null);
     });
     return () => unsub();
   }, []);
@@ -145,6 +149,46 @@ export const FeedbackSummary = () => {
           <p className="text-white/90 text-sm leading-relaxed">{verdict.msg}</p>
           {improvementTip && <div className="mt-3 text-white/70 text-xs italic border-t border-white/20 pt-2">{improvementTip}</div>}
         </div>
+
+        {/* Security & Proctoring Integrity Report */}
+        {proctoring && (
+          <Card className="p-5 border border-slate-200">
+            <div className="flex items-center justify-between gap-3 mb-3">
+              <div className="flex items-center gap-2.5">
+                {proctoring.integrityScore >= 85 ? (
+                  <ShieldCheck className="w-5 h-5 text-emerald-600" />
+                ) : (
+                  <ShieldAlert className="w-5 h-5 text-rose-600" />
+                )}
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">Session Integrity & Proctoring</h3>
+                  <p className="text-xs text-slate-500">
+                    Eye contact, phone check, screen share, and extension monitoring
+                  </p>
+                </div>
+              </div>
+              <Badge variant={proctoring.integrityScore >= 85 ? 'emerald' : 'rose'}>
+                {proctoring.integrityScore}% Integrity
+              </Badge>
+            </div>
+            {proctoring.violations?.length > 0 ? (
+              <div className="space-y-1.5 mt-2">
+                {proctoring.violations.slice(0, 5).map((v: any) => (
+                  <div
+                    key={v.id}
+                    className="flex items-center justify-between text-xs px-3 py-2 rounded-lg bg-rose-50 border border-rose-100 text-rose-800">
+                    <span>{v.message}</span>
+                    <span className="font-mono text-rose-500 ml-2 flex-shrink-0">{v.timestamp}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-lg px-3 py-2">
+                Clean session — no eye-contact, phone, screen-share, or extension violations detected.
+              </p>
+            )}
+          </Card>
+        )}
 
         {/* What to Improve */}
         <section>

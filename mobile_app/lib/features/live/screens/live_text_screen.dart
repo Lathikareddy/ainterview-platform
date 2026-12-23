@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../features/auth/providers/auth_provider.dart';
 import '../../../core/theme/app_theme.dart';
+import '../widgets/proctor_guard.dart';
 
 import 'dart:convert';
 
@@ -14,7 +15,19 @@ class LiveTextScreen extends StatefulWidget {
 }
 class _State extends State<LiveTextScreen> {
   final _ctrl = TextEditingController();
+  final _proctor = ProctorTracker();
   int _qIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _proctor.start();
+    _proctor.addListener(_onProctorChanged);
+  }
+
+  void _onProctorChanged() {
+    if (mounted) setState(() {});
+  }
   final _questions = [
     'Tell me about yourself and your background.',
     'Why are you interested in this position?',
@@ -117,6 +130,8 @@ class _State extends State<LiveTextScreen> {
     await prefs.setInt('last_clarity_score', avgClarity);
     await prefs.setInt('last_relevance_score', avgRelevance);
     await prefs.setString('last_interview_details', jsonEncode(qaLog));
+    await prefs.setInt('last_integrity_score', _proctor.integrityScore);
+    await prefs.setStringList('last_proctor_warnings', _proctor.warnings);
     
     // Sync telemetry to Firestore
     if (mounted) {
@@ -316,6 +331,7 @@ class _State extends State<LiveTextScreen> {
         ]),
       ),
       LinearProgressIndicator(value: (_qIndex + 1) / _questions.length, backgroundColor: AppColors.border, color: AppColors.primary, minHeight: 3),
+      ProctorStatusBanner(tracker: _proctor),
       Expanded(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
@@ -376,5 +392,5 @@ class _State extends State<LiveTextScreen> {
       ),
     ])),
   );
-  @override void dispose() { _ctrl.dispose(); super.dispose(); }
+  @override void dispose() { _proctor.removeListener(_onProctorChanged); _proctor.dispose(); _ctrl.dispose(); super.dispose(); }
 }

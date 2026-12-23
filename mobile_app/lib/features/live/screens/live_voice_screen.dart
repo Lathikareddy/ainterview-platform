@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:provider/provider.dart';
 import '../../../features/auth/providers/auth_provider.dart';
 import '../../../core/theme/app_theme.dart';
+import '../widgets/proctor_guard.dart';
 
 import 'dart:convert';
 
@@ -28,6 +29,7 @@ class _State extends State<LiveVoiceScreen> with SingleTickerProviderStateMixin 
   late stt.SpeechToText _speech;
   bool _isSpeechInitialized = false;
   final _answerCtrl = TextEditingController();
+  final _proctor = ProctorTracker();
 
   // Question progression state (matching live_text_screen.dart)
   int _qIndex = 0;
@@ -66,7 +68,13 @@ class _State extends State<LiveVoiceScreen> with SingleTickerProviderStateMixin 
     _pulse = Tween<double>(begin: 1.0, end: 1.2).animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeInOut));
     
     _speech = stt.SpeechToText();
+    _proctor.start();
+    _proctor.addListener(_onProctorChanged);
     _loadFormatAndInitDevices();
+  }
+
+  void _onProctorChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _loadFormatAndInitDevices() async {
@@ -238,6 +246,8 @@ class _State extends State<LiveVoiceScreen> with SingleTickerProviderStateMixin 
     await prefs.setInt('last_clarity_score', avgClarity);
     await prefs.setInt('last_relevance_score', avgRelevance);
     await prefs.setString('last_interview_details', jsonEncode(qaLog));
+    await prefs.setInt('last_integrity_score', _proctor.integrityScore);
+    await prefs.setStringList('last_proctor_warnings', _proctor.warnings);
     
     // Sync telemetry to Firestore
     if (mounted) {
@@ -419,6 +429,8 @@ class _State extends State<LiveVoiceScreen> with SingleTickerProviderStateMixin 
 
   @override
   void dispose() {
+    _proctor.removeListener(_onProctorChanged);
+    _proctor.dispose();
     _cameraController?.dispose();
     _speech.stop();
     _ctrl.dispose();
@@ -471,6 +483,7 @@ class _State extends State<LiveVoiceScreen> with SingleTickerProviderStateMixin 
         color: AppColors.primary, 
         minHeight: 3
       ),
+      ProctorStatusBanner(tracker: _proctor),
       
       Expanded(
         child: SingleChildScrollView(
