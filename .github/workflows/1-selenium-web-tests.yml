@@ -22,6 +22,7 @@ jobs:
           node-version: '20'
 
       - name: Install project dependencies
+        working-directory: web_app
         run: npm install --legacy-peer-deps
 
       - name: Install Selenium test dependencies
@@ -38,6 +39,7 @@ jobs:
         # GoogleAuthScreen renders the form (email + password inputs, labels, form tags).
         # This is required for all form-field and A11y tests to pass.
         continue-on-error: true
+        working-directory: web_app
         run: |
           npm run dev &
           echo "Waiting for Vite dev server on port 5173..."

@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "762318025923",
+    "project_id": "ainterview-platform",
+    "storage_bucket": "ainterview-platform.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:762318025923:android:6f6db35f833ff126a75e76",
+        "android_client_info": {
+          "package_name": "com.ainterview.ainterview"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "762318025923-u1tlgvbo8cl9cpqb01d6biuf1db8fqmd.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.ainterview.ainterview",
+            "certificate_hash": "1b61cc65c05dbc6fb9062952869a793d5ecf3a3b"
+          }
+        },
+        {
+          "client_id": "762318025923-4cbmv9f2gdncf5atsmdl63pt7hk02ssu.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAblt-HbiMWMYpYjk2nGZ1-6dpYiONnW3k"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "762318025923-4cbmv9f2gdncf5atsmdl63pt7hk02ssu.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
