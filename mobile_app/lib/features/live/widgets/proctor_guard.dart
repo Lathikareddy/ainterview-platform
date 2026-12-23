@@ -1,19 +1,24 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
 
-/// Tracks mobile interview security events (app switching and split-screen overlays).
+/// Tracks mobile interview security events (app switching and split-screen overlays)
+/// with a strict warning limit before terminating the session and logging out.
 class ProctorTracker extends ChangeNotifier with WidgetsBindingObserver {
+  static const int maxWarnings = 4;
+
   int integrityScore = 100;
+  int warningCount = 0;
+  bool limitExceeded = false;
   String? activeWarning;
   final List<String> warnings = [];
 
   DateTime _lastAlertAt = DateTime.fromMillisecondsSinceEpoch(0);
   double? _initialLogicalHeight;
-  Timer? _clearTimer;
   bool _disposed = false;
+  VoidCallback? onLimitExceeded;
 
-  void start() {
+  void start({VoidCallback? onLimitExceeded}) {
+    this.onLimitExceeded = onLimitExceeded;
     WidgetsBinding.instance.addObserver(this);
     final views = WidgetsBinding.instance.platformDispatcher.views;
     if (views.isNotEmpty) {
@@ -25,7 +30,7 @@ class ProctorTracker extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
-      _recordWarning('App switch or screen leave detected! Stay on the interview screen.');
+      _recordWarning('App switch detected! Stay inside AInterview during the interview.');
     }
   }
 
@@ -41,47 +46,56 @@ class ProctorTracker extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  void dismissWarning() {
+    if (limitExceeded || _disposed) return;
+    activeWarning = null;
+    notifyListeners();
+  }
+
   void _recordWarning(String message) {
-    if (_disposed) return;
+    if (_disposed || limitExceeded) return;
     final now = DateTime.now();
     if (now.difference(_lastAlertAt).inSeconds < 5) return;
     _lastAlertAt = now;
 
-    integrityScore = (integrityScore - 8).clamp(0, 100);
+    warningCount += 1;
+    limitExceeded = warningCount >= maxWarnings;
+    integrityScore = (integrityScore - 25).clamp(0, 100);
     activeWarning = message;
+
     final timeStr =
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
-    warnings.insert(0, '[$timeStr] $message');
+    warnings.insert(0, '[$timeStr] (#$warningCount/$maxWarnings) $message');
     if (warnings.length > 20) warnings.removeLast();
     notifyListeners();
 
-    _clearTimer?.cancel();
-    _clearTimer = Timer(const Duration(seconds: 6), () {
-      if (!_disposed) {
-        activeWarning = null;
-        notifyListeners();
-      }
-    });
+    if (limitExceeded) {
+      onLimitExceeded?.call();
+    }
   }
 
   @override
   void dispose() {
     _disposed = true;
-    _clearTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 }
 
-/// Compact security strip + active warning banner for live mobile interviews.
+/// Compact security strip + popup-style warning card for live mobile interviews.
 class ProctorStatusBanner extends StatelessWidget {
   final ProctorTracker tracker;
   const ProctorStatusBanner({super.key, required this.tracker});
 
   @override
   Widget build(BuildContext context) {
-    final isClean = tracker.integrityScore >= 85;
-    final badgeColor = isClean ? AppColors.success : AppColors.error;
+    final isClean = tracker.warningCount == 0;
+    final isDanger = tracker.warningCount >= ProctorTracker.maxWarnings - 1;
+    final badgeColor = isClean
+        ? AppColors.success
+        : isDanger
+            ? AppColors.error
+            : Colors.amber.shade700;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -99,19 +113,25 @@ class ProctorStatusBanner extends StatelessWidget {
               ),
               const SizedBox(width: 6),
               Text(
-                'Proctored • Integrity ${tracker.integrityScore}%',
+                'Integrity ${tracker.integrityScore}%',
                 style: AppTextStyles.bodySm.copyWith(
                   color: badgeColor,
                   fontWeight: FontWeight.w700,
                 ),
               ),
               const Spacer(),
-              Text(
-                tracker.warnings.isEmpty
-                    ? 'No alerts'
-                    : '${tracker.warnings.length} alert${tracker.warnings.length > 1 ? 's' : ''}',
-                style: AppTextStyles.bodySm.copyWith(
-                  color: tracker.warnings.isEmpty ? AppColors.textSecondary : AppColors.error,
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: badgeColor.withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  'Warnings ${tracker.warningCount}/${ProctorTracker.maxWarnings}',
+                  style: AppTextStyles.bodySm.copyWith(
+                    color: badgeColor,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ],
@@ -120,24 +140,45 @@ class ProctorStatusBanner extends StatelessWidget {
         if (tracker.activeWarning != null)
           Container(
             width: double.infinity,
-            margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: AppColors.error.withOpacity(0.14),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppColors.error),
+              color: const Color(0xFF2B1218),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.error, width: 1.5),
             ),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(Icons.warning_amber_rounded, color: AppColors.error, size: 20),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    tracker.activeWarning!,
-                    style: AppTextStyles.bodySm.copyWith(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
+                Row(
+                  children: [
+                    const Icon(Icons.warning_amber_rounded, color: AppColors.error, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        tracker.limitExceeded
+                            ? 'Limit Reached (${tracker.warningCount}/${ProctorTracker.maxWarnings}) — Logging Out'
+                            : tracker.warningCount == ProctorTracker.maxWarnings - 1
+                                ? 'Final Warning (${tracker.warningCount}/${ProctorTracker.maxWarnings})'
+                                : 'Security Warning (${tracker.warningCount}/${ProctorTracker.maxWarnings})',
+                        style: AppTextStyles.label.copyWith(color: AppColors.error),
+                      ),
                     ),
+                    if (!tracker.limitExceeded)
+                      GestureDetector(
+                        onTap: tracker.dismissWarning,
+                        child: const Icon(Icons.close, color: Colors.white70, size: 18),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  tracker.limitExceeded
+                      ? 'Maximum warning limit reached. Ending session and logging you out.'
+                      : tracker.activeWarning!,
+                  style: AppTextStyles.bodySm.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ],

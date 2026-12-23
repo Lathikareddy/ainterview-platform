@@ -68,13 +68,24 @@ class _State extends State<LiveVoiceScreen> with SingleTickerProviderStateMixin 
     _pulse = Tween<double>(begin: 1.0, end: 1.2).animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeInOut));
     
     _speech = stt.SpeechToText();
-    _proctor.start();
+    _proctor.start(onLimitExceeded: _handleProctorLimit);
     _proctor.addListener(_onProctorChanged);
     _loadFormatAndInitDevices();
   }
 
   void _onProctorChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _handleProctorLimit() {
+    if (_recording) {
+      _speech.stop();
+    }
+    Future.delayed(const Duration(seconds: 2), () async {
+      if (!mounted) return;
+      await Provider.of<AuthProvider>(context, listen: false).signOut();
+      if (mounted) context.go('/login');
+    });
   }
 
   Future<void> _loadFormatAndInitDevices() async {

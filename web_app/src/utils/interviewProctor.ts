@@ -16,14 +16,18 @@ export type ViolationType =
 export interface ProctorViolation {
   id: string;
   type: ViolationType;
+  title: string;
   severity: 'warning' | 'critical';
   message: string;
-  spokenMessage: string;
   timestamp: string;
+  warningNumber: number;
 }
 
 export interface ProctorState {
   integrityScore: number;
+  warningCount: number;
+  maxWarnings: number;
+  limitExceeded: boolean;
   visionStatus: 'initializing' | 'active' | 'unavailable';
   eyeContactOk: boolean;
   faceCount: number;
@@ -32,22 +36,24 @@ export interface ProctorState {
   screenShareDetected: boolean;
   extensionDetected: boolean;
   isFullscreen: boolean;
-  voiceAlertsEnabled: boolean;
   activeWarning: ProctorViolation | null;
   violations: ProctorViolation[];
 }
 
-const FACE_MODEL_URL =
-  'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
-const OBJECT_MODEL_URL =
-  'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite';
+export const MAX_PROCTOR_WARNINGS = 4;
 
 const VIRTUAL_CAM_PATTERN =
   /obs|virtual|screen|capture|manycam|splitcam|droidcam|xsplit|camtwist|ndi|snap camera/i;
 
+const SUSPICIOUS_EXT_PATTERN =
+  /interview[-_]?copilot|cluely|parakeet|finalround|cheat[-_]?overlay|ai[-_]?assistant[-_]?overlay/i;
+
 export class InterviewProctor {
   private state: ProctorState = {
     integrityScore: 100,
+    warningCount: 0,
+    maxWarnings: MAX_PROCTOR_WARNINGS,
+    limitExceeded: false,
     visionStatus: 'initializing',
     eyeContactOk: true,
     faceCount: 1,
@@ -56,7 +62,6 @@ export class InterviewProctor {
     screenShareDetected: false,
     extensionDetected: false,
     isFullscreen: Boolean(document.fullscreenElement),
-    voiceAlertsEnabled: true,
     activeWarning: null,
     violations: [],
   };
@@ -67,25 +72,23 @@ export class InterviewProctor {
   private objectDetector: ObjectDetector | null = null;
   private visionLoopTimer: number | null = null;
   private envCheckTimer: number | null = null;
-  private warningClearTimer: number | null = null;
+  private blurTimer: number | null = null;
   private mutationObserver: MutationObserver | null = null;
   private destroyed = false;
 
   private lastAlertAt: Partial<Record<ViolationType, number>> = {};
-  private lastSpokenAt = 0;
   private awayStreak = 0;
   private noFaceStreak = 0;
   private multiFaceStreak = 0;
   private phoneStreak = 0;
-  private tickCount = 0;
   private lastVideoTime = -1;
   private enteredFullscreen = false;
+  private suppressBlurUntil = 0;
+  private initialExtResources = new Set<string>();
 
   private originalGetDisplayMedia:
     | ((constraints?: MediaStreamConstraints) => Promise<MediaStream>)
     | null = null;
-
-  constructor(private onSpeak?: (text: string) => void) {}
 
   getState(): ProctorState {
     return this.state;
@@ -105,15 +108,19 @@ export class InterviewProctor {
     this.listeners.forEach((cb) => cb(this.state));
   }
 
-  setVoiceAlerts(enabled: boolean) {
-    this.update({ voiceAlertsEnabled: enabled });
-    if (!enabled && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
+  dismissActiveWarning() {
+    if (this.state.limitExceeded) return;
+    this.update({ activeWarning: null });
+  }
+
+  /** Suppresses false blur alerts when browser opens permission/fullscreen prompts. */
+  suppressTemporaryBlur(ms = 4000) {
+    this.suppressBlurUntil = Math.max(this.suppressBlurUntil, Date.now() + ms);
   }
 
   async toggleFullscreen() {
     try {
+      this.suppressTemporaryBlur(2500);
       if (!document.fullscreenElement) {
         await document.documentElement.requestFullscreen();
         this.enteredFullscreen = true;
@@ -126,76 +133,61 @@ export class InterviewProctor {
     }
   }
 
-  private speakWarning(text: string) {
-    if (!this.state.voiceAlertsEnabled || this.destroyed) return;
-    const now = Date.now();
-    if (now - this.lastSpokenAt < 4500) return;
-    this.lastSpokenAt = now;
-
-    if (this.onSpeak) {
-      this.onSpeak(text);
-      return;
-    }
-    if ('speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(text);
-        utter.rate = 1.05;
-        utter.pitch = 1.0;
-        utter.lang = 'en-US';
-        window.speechSynthesis.speak(utter);
-      } catch {
-        // Ignore speech synthesis errors
-      }
-    }
-  }
-
   private recordViolation(
     type: ViolationType,
+    title: string,
     severity: 'warning' | 'critical',
     message: string,
-    spokenMessage: string,
-    cooldownMs = 7000
+    cooldownMs = 5500
   ) {
-    if (this.destroyed) return;
+    if (this.destroyed || this.state.limitExceeded) return;
     const now = Date.now();
     const prev = this.lastAlertAt[type] ?? 0;
     if (now - prev < cooldownMs) return;
     this.lastAlertAt[type] = now;
 
+    const nextCount = this.state.warningCount + 1;
+    const limitExceeded = nextCount >= this.state.maxWarnings;
+
     const violation: ProctorViolation = {
       id: `${type}-${now}`,
       type,
+      title,
       severity,
       message,
-      spokenMessage,
       timestamp: new Date().toLocaleTimeString([], {
         hour: '2-digit',
         minute: '2-digit',
         second: '2-digit',
       }),
+      warningNumber: nextCount,
     };
 
-    const penalty = severity === 'critical' ? 12 : 6;
+    const penalty = severity === 'critical' ? 25 : 15;
     const nextScore = Math.max(0, this.state.integrityScore - penalty);
 
     this.update({
       integrityScore: nextScore,
+      warningCount: nextCount,
+      limitExceeded,
       activeWarning: violation,
       violations: [violation, ...this.state.violations].slice(0, 30),
     });
-
-    this.speakWarning(spokenMessage);
-
-    if (this.warningClearTimer) window.clearTimeout(this.warningClearTimer);
-    this.warningClearTimer = window.setTimeout(() => {
-      if (this.state.activeWarning?.id === violation.id) {
-        this.update({ activeWarning: null });
-      }
-    }, 6500);
   }
 
   start() {
+    // Snapshot existing extension resources before interview starts so we detect active changes
+    try {
+      const entries = performance.getEntriesByType('resource') as PerformanceResourceTiming[];
+      entries.forEach((e) => {
+        if (/^(chrome-extension|moz-extension|safari-extension):\/\//i.test(e.name)) {
+          this.initialExtResources.add(e.name);
+        }
+      });
+    } catch {
+      // Ignore
+    }
+
     this.setupBrowserGuards();
     this.runEnvironmentAudit();
     this.envCheckTimer = window.setInterval(() => this.runEnvironmentAudit(), 5000);
@@ -210,38 +202,98 @@ export class InterviewProctor {
   }
 
   private async initVisionModels() {
+    const base = import.meta.env.BASE_URL || '/';
+    const localWasmPath = `${base}mediapipe/wasm`;
+    const localFaceModel = `${base}mediapipe/models/face_landmarker.task`;
+    const localObjectModel = `${base}mediapipe/models/efficientdet_lite0.tflite`;
+
     try {
-      const vision = await FilesetResolver.forVisionTasks();
+      let vision;
+      try {
+        vision = await FilesetResolver.forVisionTasks(localWasmPath);
+      } catch {
+        vision = await FilesetResolver.forVisionTasks(
+          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm'
+        );
+      }
       if (this.destroyed) return;
 
-      const [faceRes, objRes] = await Promise.allSettled([
-        FaceLandmarker.createFromOptions(vision, {
-          baseOptions: { modelAssetPath: FACE_MODEL_URL, delegate: 'GPU' },
-          outputFaceBlendshapes: true,
-          runningMode: 'VIDEO',
-          numFaces: 3,
-        }),
-        ObjectDetector.createFromOptions(vision, {
-          baseOptions: { modelAssetPath: OBJECT_MODEL_URL, delegate: 'GPU' },
-          scoreThreshold: 0.42,
-          maxResults: 8,
-          runningMode: 'VIDEO',
-          categoryAllowlist: ['cell phone', 'person'],
-        }),
-      ]);
+      // Load ObjectDetector (phone detection) and FaceLandmarker (eye contact) independently
+      const loadObj = ObjectDetector.createFromOptions(vision, {
+        baseOptions: { modelAssetPath: localObjectModel, delegate: 'CPU' },
+        scoreThreshold: 0.25,
+        maxResults: 8,
+        runningMode: 'VIDEO',
+      })
+        .then((detector) => {
+          if (this.destroyed) {
+            detector.close();
+            return;
+          }
+          this.objectDetector = detector;
+          this.update({ visionStatus: 'active' });
+        })
+        .catch(() => {
+          // Try CDN fallback if local model fails
+          return ObjectDetector.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath:
+                'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite',
+              delegate: 'CPU',
+            },
+            scoreThreshold: 0.25,
+            maxResults: 8,
+            runningMode: 'VIDEO',
+          })
+            .then((detector) => {
+              if (this.destroyed) {
+                detector.close();
+                return;
+              }
+              this.objectDetector = detector;
+              this.update({ visionStatus: 'active' });
+            })
+            .catch(() => null);
+        });
 
-      if (this.destroyed) {
-        if (faceRes.status === 'fulfilled') faceRes.value.close();
-        if (objRes.status === 'fulfilled') objRes.value.close();
-        return;
-      }
+      const loadFace = FaceLandmarker.createFromOptions(vision, {
+        baseOptions: { modelAssetPath: localFaceModel, delegate: 'CPU' },
+        outputFaceBlendshapes: true,
+        runningMode: 'VIDEO',
+        numFaces: 3,
+      })
+        .then((landmarker) => {
+          if (this.destroyed) {
+            landmarker.close();
+            return;
+          }
+          this.faceLandmarker = landmarker;
+          this.update({ visionStatus: 'active' });
+        })
+        .catch(() => {
+          return FaceLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath:
+                'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+              delegate: 'CPU',
+            },
+            outputFaceBlendshapes: true,
+            runningMode: 'VIDEO',
+            numFaces: 3,
+          })
+            .then((landmarker) => {
+              if (this.destroyed) {
+                landmarker.close();
+                return;
+              }
+              this.faceLandmarker = landmarker;
+              this.update({ visionStatus: 'active' });
+            })
+            .catch(() => null);
+        });
 
-      this.faceLandmarker = faceRes.status === 'fulfilled' ? faceRes.value : null;
-      this.objectDetector = objRes.status === 'fulfilled' ? objRes.value : null;
-
-      if (this.faceLandmarker || this.objectDetector) {
-        this.update({ visionStatus: 'active' });
-      } else {
+      await Promise.allSettled([loadObj, loadFace]);
+      if (!this.destroyed && !this.objectDetector && !this.faceLandmarker) {
         this.update({ visionStatus: 'unavailable' });
       }
     } catch {
@@ -253,6 +305,7 @@ export class InterviewProctor {
     const video = this.videoEl;
     if (
       this.destroyed ||
+      this.state.limitExceeded ||
       !video ||
       video.readyState < 2 ||
       video.videoWidth === 0 ||
@@ -263,11 +316,65 @@ export class InterviewProctor {
 
     if (video.currentTime === this.lastVideoTime) return;
     this.lastVideoTime = video.currentTime;
-    this.tickCount += 1;
     const nowMs = performance.now();
 
-    // 1. Face presence & eye-contact check (every tick ~350ms)
-    if (this.faceLandmarker) {
+    // 1. Mobile phone detection FIRST (so phone blocking face triggers Phone Detected, not No Face)
+    let phoneInCurrentFrame = false;
+    if (this.objectDetector) {
+      try {
+        const objRes = this.objectDetector.detectForVideo(video, nowMs);
+        const detections = objRes.detections ?? [];
+
+        const phoneDetections = detections.filter((d) =>
+          d.categories?.some(
+            (c) => c.categoryName?.toLowerCase().includes('phone') && c.score >= 0.27
+          )
+        );
+
+        if (phoneDetections.length > 0) {
+          phoneInCurrentFrame = true;
+          this.phoneStreak += 1;
+          this.noFaceStreak = 0;
+          this.awayStreak = 0;
+          if (!this.state.phoneDetected) {
+            this.update({ phoneDetected: true });
+          }
+          // Alert immediately on phone capture
+          if (this.phoneStreak >= 1) {
+            this.recordViolation(
+              'phone_detected',
+              'Mobile Phone Detected!',
+              'critical',
+              'A mobile phone was captured on camera. Please put your phone away immediately.',
+              6000
+            );
+          }
+        } else {
+          this.phoneStreak = 0;
+          if (this.state.phoneDetected) {
+            this.update({ phoneDetected: false });
+          }
+        }
+
+        const personCount = detections.filter((d) =>
+          d.categories?.some((c) => c.categoryName?.toLowerCase() === 'person' && c.score >= 0.58)
+        ).length;
+        if (personCount > 1 && this.multiFaceStreak === 0) {
+          this.recordViolation(
+            'multiple_faces',
+            'Multiple People Detected!',
+            'critical',
+            'Another person was detected in your camera frame.',
+            8000
+          );
+        }
+      } catch {
+        // Skip single frame errors
+      }
+    }
+
+    // 2. Face presence & eye-contact check (skipped if phone already flagged in this frame)
+    if (this.faceLandmarker && !phoneInCurrentFrame) {
       try {
         const res = this.faceLandmarker.detectForVideo(video, nowMs);
         const faces = res.faceLandmarks ?? [];
@@ -277,13 +384,14 @@ export class InterviewProctor {
           this.noFaceStreak += 1;
           this.awayStreak = 0;
           this.multiFaceStreak = 0;
-          if (this.noFaceStreak >= 4) {
+          if (this.noFaceStreak >= 5) {
             this.update({ faceCount: 0, eyeContactOk: false });
             this.recordViolation(
               'no_face',
+              'Face Not Visible!',
               'warning',
-              'Face not visible in camera. Stay centered in front of the screen.',
-              'Warning. Your face is not visible. Please stay in front of the camera.'
+              'Your face is not visible in the camera frame. Stay centered on screen.',
+              7000
             );
           }
         } else if (faceCount > 1) {
@@ -293,9 +401,10 @@ export class InterviewProctor {
             this.update({ faceCount, eyeContactOk: false });
             this.recordViolation(
               'multiple_faces',
+              'Multiple People Detected!',
               'critical',
-              `Multiple people (${faceCount}) detected in camera frame.`,
-              'Warning. Multiple people detected in your camera frame.'
+              `Multiple faces (${faceCount}) detected. Only the candidate may be present.`,
+              8000
             );
           }
         } else {
@@ -312,10 +421,10 @@ export class InterviewProctor {
               this.update({ faceCount: 1, eyeContactOk: false });
               this.recordViolation(
                 'looking_away',
+                'Eye Contact Lost!',
                 'warning',
-                'Looking away detected! Please maintain eye contact with the screen.',
-                'Warning. You are looking away. Please maintain eye contact with the screen.',
-                6500
+                'You are looking away from the screen. Please maintain eye contact.',
+                6000
               );
             }
           } else {
@@ -329,65 +438,12 @@ export class InterviewProctor {
         // Skip single frame errors
       }
     }
-
-    // 2. Mobile phone & multi-person object detection (every 2nd tick ~700ms)
-    if (this.objectDetector && this.tickCount % 2 === 0) {
-      try {
-        const objRes = this.objectDetector.detectForVideo(video, nowMs);
-        const detections = objRes.detections ?? [];
-
-        const phoneDetections = detections.filter((d) =>
-          d.categories?.some(
-            (c) => c.categoryName?.toLowerCase() === 'cell phone' && c.score >= 0.42
-          )
-        );
-        const maxPhoneScore = phoneDetections.reduce((max, d) => {
-          const s = d.categories?.[0]?.score ?? 0;
-          return Math.max(max, s);
-        }, 0);
-
-        if (phoneDetections.length > 0) {
-          this.phoneStreak += maxPhoneScore >= 0.62 ? 2 : 1;
-          if (this.phoneStreak >= 2) {
-            this.update({ phoneDetected: true });
-            this.recordViolation(
-              'phone_detected',
-              'critical',
-              'Mobile phone detected in frame! Using a phone is not allowed.',
-              'Warning. Mobile phone detected. Please put away your phone immediately.',
-              7500
-            );
-          }
-        } else {
-          this.phoneStreak = 0;
-          if (this.state.phoneDetected) {
-            this.update({ phoneDetected: false });
-          }
-        }
-
-        const personCount = detections.filter((d) =>
-          d.categories?.some((c) => c.categoryName?.toLowerCase() === 'person' && c.score >= 0.55)
-        ).length;
-        if (personCount > 1 && this.multiFaceStreak === 0) {
-          this.recordViolation(
-            'multiple_faces',
-            'critical',
-            'Another person detected near your workspace.',
-            'Warning. Multiple people detected in your workspace.',
-            10000
-          );
-        }
-      } catch {
-        // Skip single frame errors
-      }
-    }
   }
 
   private isLookingAway(
     landmarks: { x: number; y: number; z: number }[],
     blendshapes?: { categoryName: string; score: number }[]
   ): boolean {
-    // A. Eye gaze blendshape check (detects iris glancing left/right/down/up)
     if (blendshapes && blendshapes.length > 0) {
       const scoreOf = (name: string) =>
         blendshapes.find((b) => b.categoryName === name)?.score ?? 0;
@@ -404,12 +460,11 @@ export class InterviewProctor {
         scoreOf('eyeLookUpLeft'),
         scoreOf('eyeLookUpRight')
       );
-      if (horizGaze > 0.58 || vertGaze > 0.62) {
+      if (horizGaze > 0.60 || vertGaze > 0.64) {
         return true;
       }
     }
 
-    // B. Head pose ratio check using facial landmarks
     const nose = landmarks[1];
     const leftCheek = landmarks[234];
     const rightCheek = landmarks[454];
@@ -422,8 +477,8 @@ export class InterviewProctor {
       if (faceWidth > 0.04 && faceHeight > 0.04) {
         const yawRatio = (nose.x - leftCheek.x) / faceWidth;
         const pitchRatio = (nose.y - forehead.y) / faceHeight;
-        if (yawRatio < 0.27 || yawRatio > 0.73) return true;
-        if (pitchRatio < 0.25 || pitchRatio > 0.72) return true;
+        if (yawRatio < 0.25 || yawRatio > 0.75) return true;
+        if (pitchRatio < 0.24 || pitchRatio > 0.73) return true;
       }
     }
 
@@ -431,7 +486,7 @@ export class InterviewProctor {
   }
 
   private runEnvironmentAudit() {
-    if (this.destroyed) return;
+    if (this.destroyed || this.state.limitExceeded) return;
 
     // 1. Extended display / external monitor detection
     const isExtended = Boolean((window.screen as any).isExtended);
@@ -439,9 +494,9 @@ export class InterviewProctor {
       this.update({ externalScreenDetected: true });
       this.recordViolation(
         'external_screen',
+        'External Screen Detected!',
         'critical',
-        'External monitor or extended screen detected! Use only a single display.',
-        'Warning. External screen or second monitor detected. Please use only one display.',
+        'An external monitor or extended display was detected. Disconnect extra screens.',
         15000
       );
     } else if (!isExtended && this.state.externalScreenDetected) {
@@ -457,13 +512,13 @@ export class InterviewProctor {
           const virtualCam = devices.find(
             (d) => d.kind === 'videoinput' && VIRTUAL_CAM_PATTERN.test(d.label || '')
           );
-          if (virtualCam) {
+          if (virtualCam && !this.state.screenShareDetected) {
             this.update({ screenShareDetected: true });
             this.recordViolation(
               'screen_share',
+              'Virtual Camera / Screen Capture Detected!',
               'critical',
-              `Virtual camera or screen-capture source detected (${virtualCam.label}).`,
-              'Warning. Virtual camera or external screen capture device detected.',
+              `Virtual or screen-capture camera detected (${virtualCam.label}).`,
               20000
             );
           }
@@ -471,17 +526,21 @@ export class InterviewProctor {
         .catch(() => {});
     }
 
-    // 3. Extension script/resource injection scan
+    // 3. New extension script/resource injected AFTER session started
     try {
       const resources = performance.getEntriesByType('resource') as PerformanceResourceTiming[];
-      const extResource = resources.find((entry) =>
-        /^(chrome-extension|moz-extension|safari-extension):\/\//i.test(entry.name)
+      const newExtResource = resources.find(
+        (entry) =>
+          /^(chrome-extension|moz-extension|safari-extension):\/\//i.test(entry.name) &&
+          !this.initialExtResources.has(entry.name) &&
+          /\.(js|mjs|html)$/i.test(entry.name.split('?')[0])
       );
-      if (extResource) {
-        this.flagExtension('Browser extension script injected into the interview page.');
+      if (newExtResource) {
+        this.initialExtResources.add(newExtResource.name);
+        this.flagExtension('External browser extension script injected during the interview.');
       }
     } catch {
-      // Ignore performance entry restrictions
+      // Ignore
     }
   }
 
@@ -491,42 +550,61 @@ export class InterviewProctor {
     }
     this.recordViolation(
       'extension_detected',
+      'Cheating Extension / Overlay Detected!',
       'critical',
       reason,
-      'Warning. External browser extension or overlay detected. Please disable extensions during the interview.',
-      15000
+      12000
     );
   }
 
   private handleVisibilityChange = () => {
     if (document.hidden) {
+      if (this.blurTimer) {
+        window.clearTimeout(this.blurTimer);
+        this.blurTimer = null;
+      }
       this.recordViolation(
         'tab_switch',
-        'warning',
-        'Tab switch or window minimized! Stay on the interview tab.',
-        'Warning. Tab switching detected. Please stay on the interview screen.',
-        5000
+        'Tab Switch Detected!',
+        'critical',
+        'You switched away from the interview tab! Stay on this tab during the interview.',
+        4500
       );
     }
   };
 
   private handleWindowBlur = () => {
-    this.recordViolation(
-      'tab_switch',
-      'warning',
-      'Window focus lost! Do not switch to another window or extension popup.',
-      'Warning. Window focus lost. Please return to the interview window.',
-      5000
-    );
+    if (Date.now() < this.suppressBlurUntil) return;
+    if (this.blurTimer) window.clearTimeout(this.blurTimer);
+    // Wait briefly so native browser permission dialogs or quick clicks don't cause false warnings
+    this.blurTimer = window.setTimeout(() => {
+      if (this.destroyed || document.hidden || Date.now() < this.suppressBlurUntil) return;
+      if (!document.hasFocus()) {
+        this.recordViolation(
+          'tab_switch',
+          'Window Switch Detected!',
+          'critical',
+          'You left the interview window! Switching to another app or window is not allowed.',
+          4500
+        );
+      }
+    }, 900);
+  };
+
+  private handleWindowFocus = () => {
+    if (this.blurTimer) {
+      window.clearTimeout(this.blurTimer);
+      this.blurTimer = null;
+    }
   };
 
   private handleClipboard = (e: ClipboardEvent) => {
     e.preventDefault();
     this.recordViolation(
       'clipboard_blocked',
+      'Copy / Paste Blocked!',
       'warning',
       'Copy, cut, and paste are disabled during proctored interviews.',
-      'Warning. Copy and paste is disabled during the interview.',
       6000
     );
   };
@@ -547,9 +625,9 @@ export class InterviewProctor {
       e.preventDefault();
       this.recordViolation(
         'devtools_shortcut',
+        'Restricted Shortcut Blocked!',
         'warning',
         'Developer tools and screenshot shortcuts are blocked during the interview.',
-        'Warning. Restricted keyboard shortcut detected.',
         6000
       );
     }
@@ -561,10 +639,10 @@ export class InterviewProctor {
     if (this.enteredFullscreen && !fs) {
       this.recordViolation(
         'fullscreen_exit',
+        'Fullscreen Exited!',
         'warning',
-        'Fullscreen mode exited! Keep fullscreen active during the interview.',
-        'Warning. You exited fullscreen mode.',
-        8000
+        'You exited fullscreen mode. Please stay in fullscreen during the interview.',
+        7000
       );
     }
   };
@@ -576,6 +654,7 @@ export class InterviewProctor {
   private setupBrowserGuards() {
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     window.addEventListener('blur', this.handleWindowBlur);
+    window.addEventListener('focus', this.handleWindowFocus);
     window.addEventListener('resize', this.handleResizeOrDeviceChange);
     document.addEventListener('copy', this.handleClipboard);
     document.addEventListener('cut', this.handleClipboard);
@@ -585,7 +664,6 @@ export class InterviewProctor {
     document.addEventListener('fullscreenchange', this.handleFullscreenChange);
     navigator.mediaDevices?.addEventListener?.('devicechange', this.handleResizeOrDeviceChange);
 
-    // Guard against getDisplayMedia screen sharing invoked during session
     if (navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function') {
       this.originalGetDisplayMedia = navigator.mediaDevices.getDisplayMedia.bind(
         navigator.mediaDevices
@@ -594,36 +672,32 @@ export class InterviewProctor {
         this.update({ screenShareDetected: true });
         this.recordViolation(
           'screen_share',
+          'External Screen Share Detected!',
           'critical',
-          'External screen sharing attempt detected and flagged!',
-          'Warning. External screen sharing detected during your interview.',
+          'External screen sharing was triggered during your interview.',
           6000
         );
         return this.originalGetDisplayMedia!(constraints);
       };
     }
 
-    // Watch for extension-injected DOM overlays / iframes outside #root
+    // Watch ONLY for actual browser extension injections / known AI-cheat overlays outside #root
     const rootEl = document.getElementById('root');
     this.mutationObserver = new MutationObserver((mutations) => {
       for (const m of mutations) {
         m.addedNodes.forEach((node) => {
           if (!(node instanceof HTMLElement)) return;
           if (rootEl && rootEl.contains(node)) return;
-          const tag = node.tagName.toLowerCase();
           const src = node.getAttribute('src') || '';
           const id = node.id || '';
           const cls = typeof node.className === 'string' ? node.className : '';
           const isExtensionNode =
             /^(chrome-extension|moz-extension|safari-extension):\/\//i.test(src) ||
-            Boolean(node.shadowRoot) ||
-            /copilot|assistant|cheating|overlay|grammarly|chatgpt|claude|gemini/i.test(
-              `${id} ${cls}`
-            ) ||
-            tag === 'iframe';
+            node.hasAttribute('data-extension-id') ||
+            SUSPICIOUS_EXT_PATTERN.test(`${id} ${cls}`);
 
           if (isExtensionNode) {
-            this.flagExtension('Injected browser extension overlay or iframe detected.');
+            this.flagExtension('Injected browser extension overlay detected on the interview screen.');
           }
         });
       }
@@ -638,11 +712,12 @@ export class InterviewProctor {
     this.destroyed = true;
     if (this.visionLoopTimer !== null) window.clearInterval(this.visionLoopTimer);
     if (this.envCheckTimer !== null) window.clearInterval(this.envCheckTimer);
-    if (this.warningClearTimer !== null) window.clearTimeout(this.warningClearTimer);
+    if (this.blurTimer !== null) window.clearTimeout(this.blurTimer);
     this.mutationObserver?.disconnect();
 
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     window.removeEventListener('blur', this.handleWindowBlur);
+    window.removeEventListener('focus', this.handleWindowFocus);
     window.removeEventListener('resize', this.handleResizeOrDeviceChange);
     document.removeEventListener('copy', this.handleClipboard);
     document.removeEventListener('cut', this.handleClipboard);

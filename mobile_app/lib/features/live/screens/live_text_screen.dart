@@ -21,12 +21,20 @@ class _State extends State<LiveTextScreen> {
   @override
   void initState() {
     super.initState();
-    _proctor.start();
+    _proctor.start(onLimitExceeded: _handleProctorLimit);
     _proctor.addListener(_onProctorChanged);
   }
 
   void _onProctorChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _handleProctorLimit() {
+    Future.delayed(const Duration(seconds: 2), () async {
+      if (!mounted) return;
+      await Provider.of<AuthProvider>(context, listen: false).signOut();
+      if (mounted) context.go('/login');
+    });
   }
   final _questions = [
     'Tell me about yourself and your background.',

@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Button, Badge } from '../components/Shared';
 import { ProctorMonitor } from '../components/ProctorMonitor';
-import { InterviewProctor, ProctorState } from '../utils/interviewProctor';
+import { InterviewProctor, MAX_PROCTOR_WARNINGS, ProctorState } from '../utils/interviewProctor';
+import { useAuth } from '../context/AuthContext';
 import store from '../utils/realtime';
 import { Mic, MicOff, PhoneOff, Pause, Play, Clock, CheckCircle2, XCircle, ChevronRight } from 'lucide-react';
 
@@ -92,6 +93,7 @@ const DOMAIN_OPTIONS = [
 // 25. Live Video / Interview Session
 export const LiveVideo = () => {
   const navigate = useNavigate();
+  const { logout } = useAuth();
   const [domain, setDomain] = useState<string>('');
   const [selectedQuestions, setSelectedQuestions] = useState<typeof QUESTIONS.behavioral>([]);
   const [sessionStarted, setSessionStarted] = useState(false);
@@ -111,6 +113,9 @@ export const LiveVideo = () => {
   const [camStream, setCamStream] = useState<MediaStream | null>(null);
   const [proctorState, setProctorState] = useState<ProctorState>({
     integrityScore: 100,
+    warningCount: 0,
+    maxWarnings: MAX_PROCTOR_WARNINGS,
+    limitExceeded: false,
     visionStatus: 'initializing',
     eyeContactOk: true,
     faceCount: 1,
@@ -119,7 +124,6 @@ export const LiveVideo = () => {
     screenShareDetected: false,
     extensionDetected: false,
     isFullscreen: false,
-    voiceAlertsEnabled: true,
     activeWarning: null,
     violations: [],
   });
@@ -174,6 +178,7 @@ export const LiveVideo = () => {
     let stream: MediaStream | null = null;
     const startCam = async () => {
       try {
+        proctorRef.current?.suppressTemporaryBlur(4500);
         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
         setCamStream(stream);
         if (videoRef.current) videoRef.current.srcObject = stream;
@@ -212,6 +217,33 @@ export const LiveVideo = () => {
       proctorRef.current = null;
     };
   }, [sessionStarted]);
+
+  // Auto-logout when proctoring warning limit (4/4) is reached
+  useEffect(() => {
+    if (!proctorState.limitExceeded) return;
+    if (isRecording) {
+      manualStop.current = true;
+      try { recRef.current?.stop(); } catch (_) { }
+      setIsRecording(false);
+    }
+    store.setState({
+      lastSessionProctoring: {
+        integrityScore: proctorState.integrityScore,
+        warningCount: proctorState.warningCount,
+        maxWarnings: proctorState.maxWarnings,
+        terminated: true,
+        violationCount: proctorState.violations.length,
+        violations: proctorState.violations,
+      },
+    });
+    const timer = window.setTimeout(async () => {
+      proctorRef.current?.destroy();
+      proctorRef.current = null;
+      await logout();
+      navigate('/', { replace: true });
+    }, 2600);
+    return () => window.clearTimeout(timer);
+  }, [proctorState.limitExceeded, isRecording, logout, navigate, proctorState]);
 
   const speakFeedback = (message: string) => {
     if ('speechSynthesis' in window) {
@@ -541,10 +573,8 @@ export const LiveVideo = () => {
         {/* Live Proctoring & Anti-Cheat Monitor */}
         <ProctorMonitor
           proctor={proctorState}
-          onToggleVoiceAlerts={() =>
-            proctorRef.current?.setVoiceAlerts(!proctorState.voiceAlertsEnabled)
-          }
           onToggleFullscreen={() => void proctorRef.current?.toggleFullscreen()}
+          onDismissWarning={() => proctorRef.current?.dismissActiveWarning()}
         />
 
         {/* Progress bar */}
